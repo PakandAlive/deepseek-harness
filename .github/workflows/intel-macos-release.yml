@@ -90,6 +90,7 @@ jobs:
       run:
         shell: bash
     env:
+      SOURCE_TAG: ${{ needs.detect.outputs.source_tag }}
       DSH_TELEMETRY_DISABLED: '1'
       DSH_DESKTOP_TARGET_PLATFORM: darwin
       DSH_DESKTOP_TARGET_ARCH: x64
@@ -111,14 +112,19 @@ jobs:
 
       - name: Apply unsigned desktop UI fixes
         run: |
-          git apply --check .fork-build/.github/intel-patches/unsigned-ui.patch
-          git apply .fork-build/.github/intel-patches/unsigned-ui.patch
+          set -euo pipefail
+          patch=.fork-build/.github/intel-patches/unsigned-ui.patch
+          if [[ "$SOURCE_TAG" == dsh-v0.3.* ]]; then
+            patch=.fork-build/.github/intel-patches/unsigned-ui-0.3.patch
+          fi
+          git apply --check "$patch"
+          git apply "$patch"
           echo 'Applied ui-fix2: restore original DeepSeek sidebar artwork, hide version, and skip checks without an update source.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set up Node.js
         uses: actions/setup-node@v7.0.0
         with:
-          node-version: '24'
+          node-version: '^24.22.3'
 
       - name: Set up pinned pnpm from package.json
         uses: pnpm/action-setup@v5.0.0
@@ -142,7 +148,19 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Test unsigned desktop UI fixes
-        run: pnpm exec vitest run packages/client/ui-brand-official/tests/browser-plugin.client.spec.tsx packages/client/ui-sidebar/tests/sidebar-root.client.spec.tsx packages/client/ui-sidebar/tests/sidebar-snapshot.client.spec.tsx apps/desktop/tests/update-coordinator.spec.ts apps/desktop/tests/update-schedule.spec.ts apps/desktop/tests/main-startup.spec.ts
+        run: |
+          tests=(
+            packages/client/ui-brand-official/tests/browser-plugin.client.spec.tsx
+            packages/client/ui-sidebar/tests/sidebar-root.client.spec.tsx
+            packages/client/ui-sidebar/tests/sidebar-snapshot.client.spec.tsx
+            apps/desktop/tests/update-coordinator.spec.ts
+            apps/desktop/tests/update-schedule.spec.ts
+            apps/desktop/tests/main-startup.spec.ts
+          )
+          if [[ "$SOURCE_TAG" == dsh-v0.3.* ]]; then
+            tests+=(apps/desktop/tests/welcome-startup.spec.ts)
+          fi
+          pnpm exec vitest run "${tests[@]}"
 
       - name: Check packaging configuration and toolchain
         run: pnpm run package:desktop:mac:x64:unsigned --check
@@ -153,7 +171,12 @@ jobs:
       - name: Verify assembled sidebar in built bundles
         env:
           DSH_SNAPSHOT: replay
-        run: pnpm exec vitest run --config vitest.web.config.ts apps/web/tests/built-boot.expected.e2e.ts
+        run: |
+          test_file=apps/web/tests/built-boot.expected.e2e.ts
+          if [[ "$SOURCE_TAG" == dsh-v0.3.* ]]; then
+            test_file=apps/web/tests/built-boot.expected.client.e2e.ts
+          fi
+          pnpm exec vitest run --config vitest.web.config.ts "$test_file"
 
       - name: Compute installer checksums
         working-directory: apps/desktop/.desktop-build/targets/mac-x64/unsigned-artifacts
