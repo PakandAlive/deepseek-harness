@@ -167,7 +167,11 @@ jobs:
 
       - name: Build x86_64 Computer Use helper
         if: startsWith(needs.detect.outputs.source_tag, 'dsh-v0.3.')
-        run: pnpm --dir packages/computer-use/cua-macos run build:native --arch x86_64 --variant release
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+        run: |
+          xcrun swift --version
+          pnpm --dir packages/computer-use/cua-macos run build:native --arch x86_64 --variant release
 
       - name: Build and verify unsigned DMG
         run: pnpm run package:desktop:mac:x64:unsigned
