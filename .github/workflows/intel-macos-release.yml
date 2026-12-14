@@ -165,23 +165,32 @@ jobs:
       - name: Check packaging configuration and toolchain
         run: pnpm run package:desktop:mac:x64:unsigned --check
 
-      - name: Build x86_64 Computer Use helper
+      - name: Stage official x86_64 Computer Use helper
         if: startsWith(needs.detect.outputs.source_tag, 'dsh-v0.3.')
-        env:
-          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
         run: |
-          xcrun swift --version
-          pnpm --dir packages/computer-use/cua-macos run build:native --arch x86_64 --variant release
+          set -euo pipefail
+          provider=packages/computer-use/cua-macos
+          version=$(node -p "require('./$provider/package.json').version")
+          scratch=$(mktemp -d "$RUNNER_TEMP/dsh-cua-npm.XXXXXX")
+          integrity=$(npm view --registry=https://registry.npmjs.org "@deepseek-ai/dsh-cua-macos@$version" dist.integrity)
+          curl --fail --silent --show-error --location --retry 3 --max-time 90 \
+            "https://registry.npmjs.org/@deepseek-ai/dsh-cua-macos/-/dsh-cua-macos-$version.tgz" -o "$scratch/helper.tgz"
+          actual="sha512-$(openssl dgst -sha512 -binary "$scratch/helper.tgz" | openssl base64 -A)"
+          test "$actual" = "$integrity"
+          tar -xzf "$scratch/helper.tgz" -C "$scratch" package/native/bin/darwin-x64
+          mkdir -p "$provider/native/bin"
+          destination="$provider/native/bin/darwin-x64"
+          test ! -e "$destination"
+          ditto "$scratch/package/native/bin/darwin-x64" "$destination"
 
       - name: Build and verify unsigned DMG
         run: pnpm run package:desktop:mac:x64:unsigned
 
       - name: Verify Computer Use helper in Intel DMG
         if: startsWith(needs.detect.outputs.source_tag, 'dsh-v0.3.')
-        working-directory: apps/desktop/.desktop-build/targets/mac-x64/unsigned-artifacts
         run: |
           set -euo pipefail
-          images=(./*.dmg)
+          images=(apps/desktop/.desktop-build/targets/mac-x64/unsigned-artifacts/*.dmg)
           test "${#images[@]}" -eq 1
           test -f "${images[0]}"
           mount_dir=$(mktemp -d "$RUNNER_TEMP/dsh-intel-dmg.XXXXXX")
@@ -191,13 +200,11 @@ jobs:
           test "${#apps[@]}" -eq 1
           test -d "${apps[0]}"
           helper_root="${apps[0]}/Contents/Resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-cua-macos/native/bin/darwin-x64"
-          generation=$(node -e 'const { bundle } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); if (typeof bundle !== "string" || !/^[a-f0-9]{64}$/.test(bundle)) throw Error("Invalid Computer Use helper receipt"); console.log(bundle)' "$helper_root/current.json")
-          helper="$helper_root/$generation/DSH Computer Use.app"
-          test -x "$helper/Contents/MacOS/dsh-cua-native"
-          test -x "$helper/Contents/Helpers/dsh-app-cast-helper"
-          lipo -verify_arch x86_64 "$helper/Contents/MacOS/dsh-cua-native"
-          lipo -verify_arch x86_64 "$helper/Contents/Helpers/dsh-app-cast-helper"
-          codesign --verify --deep --strict --verbose=2 "$helper"
+          helper=$(pnpm exec tsx -e 'import { readCuaApplication } from "./scripts/cua-helper/payload.ts"; console.log(readCuaApplication(process.argv[1]).application)' "$helper_root")
+          lipo "$helper/Contents/MacOS/dsh-cua-native" -verify_arch x86_64
+          lipo "$helper/Contents/Helpers/dsh-app-cast-helper" -verify_arch x86_64
+          codesign --verify --deep --strict --verbose=2 \
+            -R='anchor apple generic and identifier "com.deepseek.harness.computer-use" and certificate leaf[subject.OU] = "NAN929V4UM"' "$helper"
           echo 'Verified Intel Computer Use helper and receipt inside the DMG.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify assembled sidebar in built bundles
@@ -248,7 +255,7 @@ jobs:
             echo
             echo 'Unsigned DMG with a local ad-hoc app signature; no Apple notarization or automatic updates.'
             if [[ "$SOURCE_TAG" == dsh-v0.3.* ]]; then
-              echo 'Includes the ad-hoc signed Intel Computer Use helper. macOS Accessibility and Screen Recording permission prompts may require approval.'
+              echo 'Includes the Intel Computer Use helper from the matching official npm package, with its DeepSeek Developer ID signature preserved. macOS may request Accessibility and Screen Recording permission.'
             else
               echo 'Computer Use helper is not included.'
             fi
